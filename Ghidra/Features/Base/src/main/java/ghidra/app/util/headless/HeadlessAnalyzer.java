@@ -82,6 +82,7 @@ public class HeadlessAnalyzer {
 	private Map<String, Object> storage;
 	private URLClassLoader classLoaderForDotClassScripts;
 	private FileSystemService fsService;
+	private int failedImports;
 
 	/**
 	 * Gets a headless analyzer, initializing the application if necessary with the specified
@@ -1436,60 +1437,6 @@ public class HeadlessAnalyzer {
 		return p;
 	}
 
-	private boolean checkOverwrite(Loaded<? extends DomainObject> loaded) throws IOException {
-		DomainFolder folder = project.getProjectData().getFolder(loaded.getProjectFolderPath());
-		if (folder == null) {
-			return true;
-		}
-		DomainFile df = folder.getFile(loaded.getName());
-		if (df == null) {
-			return true;
-		}
-		if (options.overwrite) {
-			try {
-				if (df.isHijacked()) {
-					Msg.error(this,
-						"REPORT: Found conflicting program file in project which is hijacked - overwrite denied: " +
-							df.getPathname());
-					return false;
-				}
-				if (df.isVersioned()) {
-					if (!options.commit) {
-						Msg.error(this,
-							"REPORT: Found conflicting versioned program file in project with changes - overwrite denied when commit disabled: " +
-								df.getPathname());
-						return false;
-					}
-					if (df.isCheckedOut()) {
-						df.undoCheckout(false);
-					}
-				}
-				try {
-					df.delete();
-				}
-				catch (IOException e) {
-					Msg.error(this, "REPORT: Failed to remove conflicting program file (" +
-						e.getMessage() + "): " + df.getPathname());
-					return false;
-				}
-			}
-			catch (UserAccessException e) {
-				Msg.error(this,
-					"REPORT: Found conflicting program file in project which user is unable to overwrite: " +
-						df.getPathname());
-				return false;
-			}
-			Msg.warn(this,
-				"REPORT: Removed conflicting program file from project: " + df.getPathname());
-		}
-		else {
-			Msg.error(this,
-				"REPORT: Found conflicting program file in project: " + df.getPathname());
-			return false;
-		}
-		return true;
-	}
-
 	private void commit(DomainFile df) throws IOException {
 
 		RepositoryAdapter rep = project.getRepository();
@@ -1546,15 +1493,14 @@ public class HeadlessAnalyzer {
 				throw e;
 			}
 			catch (VersionException e) {
-				Msg.error(this,
-					df.getPathname() + ": File check-in failed - version error occurred");
+				throw new IOException(df.getPathname() + ": File check-in failed", e);
 			}
 			catch (CancelledException e) {
 				// this can never happen because there is no user interaction in headless!
 			}
 		}
 		else {
-			Msg.error(this, df.getPathname() + ": Unable to commit file");
+			throw new IOException(df.getPathname() + ": Unable to commit file");
 		}
 	}
 
@@ -1578,16 +1524,6 @@ public class HeadlessAnalyzer {
 					.loadAll();
 
 			Msg.info(this, "IMPORTING: Loaded " + (loadResults.size() - 1) + " additional files");
-
-			// Make sure we are allowed to save ALL domain objects to the project.
-			// If not, save none and fail.
-			if (!options.readOnly) {
-				for (Loaded<? extends DomainObject> loaded : loadResults) {
-					if (!checkOverwrite(loaded)) {
-						return false;
-					}
-				}
-			}
 
 			boolean doSave = !options.readOnly;
 			Loaded<? extends DomainObject> primary = loadResults.getPrimary();
@@ -1623,43 +1559,30 @@ public class HeadlessAnalyzer {
 			// after analysis happens.
 			if (saveDomainFolder != null) {
 				primary.setProjectFolderPath(saveDomainFolder.getPathname());
-				if (!checkOverwrite(primary)) {
-					return false;
-				}
 			}
 
-			// Save
-			for (Loaded<? extends DomainObject> loaded : loadResults) {
-				if (!loaded.check(DomainObject::isTemporary)) {
-					try {
-						DomainFile domainFile = loaded.save(TaskMonitor.DUMMY);
-						Msg.info(this, String.format("REPORT: Save succeeded for: %s (%s)", loaded,
-							domainFile));
-					}
-					catch (IOException e) {
-						Msg.info(this, "REPORT: Save failed for: " + loaded);
+			try (HeadlessImportFiles files = new HeadlessImportFiles(options.overwrite, options.commit)) {
+				try {
+					for (Loaded<? extends DomainObject> loaded : loadResults) {
+						if (loaded.check(DomainObject::isTemporary)) {
+							Msg.info(this, "REPORT: Discarded file import: " + loaded);
+							continue;
+						}
+						files.save(loaded);
 					}
 				}
-				else {
-					if (options.readOnly) {
-						Msg.info(this,
-							"REPORT: Discarded file import due to readOnly option: " + loaded);
-					}
-					else {
-						Msg.info(this, "REPORT: Discarded file import as a result of script " +
-							"activity or analysis timeout: " + loaded);
+				finally {
+					loadResults.close();
+					loadResults = null;
+				}
+				List<DomainFile> saved = files.publish();
+				for (DomainFile file : saved) {
+					Msg.info(this, "REPORT: Saved " + file.getPathname());
+					if (options.commit) {
+						commit(file);
 					}
 				}
-			}
-
-			// Commit changes
-			if (options.commit) {
-				for (Loaded<? extends DomainObject> loaded : loadResults) {
-					if (!loaded.check(DomainObject::isTemporary)) {
-						loaded.close(); // we need to close before committing
-						commit(loaded.getSavedDomainFile());
-					}
-				}
+				files.finish();
 			}
 
 			Msg.info(this, "REPORT: Import succeeded");
@@ -1694,12 +1617,12 @@ public class HeadlessAnalyzer {
 			if (options.recursive && depth > 0 && processAsFS(fsrl, folderPath, depth)) {
 				return;
 			}
-			if (!file.isDirectory() && processWithLoader(fsrl, folderPath)) {
-				return;
+			if (!file.isDirectory()) {
+				processWithLoader(fsrl, folderPath);
 			}
 		}
 		catch (CancelledException e) {
-			Msg.info(this, "REPORT: Importing cancelled");
+			throw new IOException("Import cancelled for " + fsrl, e);
 		}
 	}
 
@@ -1720,15 +1643,8 @@ public class HeadlessAnalyzer {
 				Msg.warn(this, "Ignoring file '" + name + "'.");
 				continue;
 			}
-			FSRL fqFSRL;
 			try {
-				fqFSRL = fsService.getFullyQualifiedFSRL(file.getFSRL(), TaskMonitor.DUMMY);
-			}
-			catch (IOException e) {
-				Msg.warn(this, "Error getting info for " + file.getFSRL());
-				continue;
-			}
-			try {
+				FSRL fqFSRL = fsService.getFullyQualifiedFSRL(file.getFSRL(), TaskMonitor.DUMMY);
 				if (!file.isDirectory()) {
 					checkValidFilename(fqFSRL.getName());
 				}
@@ -1737,12 +1653,24 @@ public class HeadlessAnalyzer {
 			catch (InvalidInputException e) {
 				// Just move on if not valid
 			}
+			catch (IOException e) {
+				failedImports++;
+				Msg.error(this, "REPORT: Import failed for " + file.getFSRL(), e);
+			}
 		}
 	}
 
-	private boolean processAsFS(FSRL fsrl, String folderPath, int depth) throws CancelledException {
-		try (FileSystemRef fsRef = fsService.probeFileForFilesystem(fsrl, TaskMonitor.DUMMY,
-			FileSystemProbeConflictResolver.CHOOSEFIRST)) {
+	private boolean processAsFS(FSRL fsrl, String folderPath, int depth)
+			throws CancelledException, IOException {
+		FileSystemRef fsRef;
+		try {
+			fsRef = fsService.probeFileForFilesystem(fsrl, TaskMonitor.DUMMY,
+				FileSystemProbeConflictResolver.CHOOSEFIRST);
+		}
+		catch (IOException e) {
+			return false; // fall back to the ordinary loader when probing fails
+		}
+		try (fsRef) {
 			if (fsRef == null) {
 				return false;
 			}
@@ -1753,12 +1681,9 @@ public class HeadlessAnalyzer {
 			processWithImport(fsRef.getFilesystem().getFSRL(), folderPath, depth - 1, false);
 			return true;
 		}
-		catch (IOException e) {
-			return false;
-		}
 	}
 
-	private boolean processWithLoader(FSRL fsrl, String folderPath) {
+	private void processWithLoader(FSRL fsrl, String folderPath) {
 		boolean importSucceeded = processFileWithImport(fsrl, folderPath);
 
 		// Check to see if there are transient programs lying around due
@@ -1770,9 +1695,9 @@ public class HeadlessAnalyzer {
 		}
 
 		if (!importSucceeded) {
+			failedImports++;
 			Msg.error(this, "REPORT: Import failed for file: " + fsrl);
 		}
-		return importSucceeded;
 	}
 
 	private void processWithImport(String folderPath, List<File> inputDirFiles) throws IOException {
@@ -1782,9 +1707,19 @@ public class HeadlessAnalyzer {
 		if (inputDirFiles != null && !inputDirFiles.isEmpty()) {
 			Msg.info(this, "REPORT: Processing input files: ");
 			Msg.info(this, "     project: " + project.getProjectLocator());
+			failedImports = 0;
 			List<FSRL> fsrls = inputDirFiles.stream().map(f -> fsService.getLocalFSRL(f)).toList();
 			for (FSRL fsrl : fsrls) {
-				processWithImport(fsrl, folderPath, options.recursiveDepth, true);
+				try {
+					processWithImport(fsrl, folderPath, options.recursiveDepth, true);
+				}
+				catch (IOException e) {
+					failedImports++;
+					Msg.error(this, "REPORT: Import failed for " + fsrl, e);
+				}
+			}
+			if (failedImports != 0) {
+				throw new IOException("Import failed for " + failedImports + " input(s); see log");
 			}
 		}
 		else {

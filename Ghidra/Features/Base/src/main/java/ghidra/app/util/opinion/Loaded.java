@@ -57,6 +57,46 @@ public class Loaded<T extends DomainObject> implements AutoCloseable {
 
 	protected DomainFile domainFile;
 
+	private FileSaver fileSaver;
+
+	/** Creates the project file at a destination resolved by the loader. */
+	@FunctionalInterface
+	public interface FileSaver {
+		/**
+		 * @param folder resolved destination folder
+		 * @param name desired file name
+		 * @param object loaded object
+		 * @param monitor save progress monitor
+		 * @return saved project file
+		 * @throws IOException on storage failure
+		 * @throws InvalidNameException on an invalid project name
+		 * @throws CancelledException on cancellation
+		 */
+		DomainFile create(DomainFolder folder, String name, DomainObject object,
+				TaskMonitor monitor) throws IOException, InvalidNameException, CancelledException;
+	}
+
+	/**
+	 * Saves through the normal loader-specific path with custom project file creation.
+	 * @param monitor progress monitor
+	 * @param saver file creation policy for this call
+	 * @return saved project file
+	 * @throws IOException on storage failure
+	 * @throws InvalidNameException on an invalid project name
+	 * @throws CancelledException on cancellation
+	 */
+	public DomainFile save(TaskMonitor monitor, FileSaver saver)
+			throws CancelledException, IOException, InvalidNameException {
+		FileSaver previous = fileSaver;
+		fileSaver = saver;
+		try {
+			return save(monitor);
+		}
+		finally {
+			fileSaver = previous;
+		}
+	}
+
 	/**
 	 * Creates a new {@link Loaded} object.
 	 * <p>
@@ -270,6 +310,10 @@ public class Loaded<T extends DomainObject> implements AutoCloseable {
 		DomainFolder programFolder =
 			ProjectDataUtils.createDomainFolderPath(project.getProjectData().getRootFolder(),
 				FSUtilities.appendPath(projectRootPath, FilenameUtils.getFullPath(name)));
+		if (fileSaver != null) {
+			domainFile = fileSaver.create(programFolder, uniqueName, domainObject, monitor);
+			return domainFile;
+		}
 		while (!monitor.isCancelled()) {
 			try {
 				domainFile = programFolder.createFile(uniqueName, domainObject, monitor);
@@ -416,7 +460,11 @@ public class Loaded<T extends DomainObject> implements AutoCloseable {
 								FSRL.writeToProgramInfo(program, currentFile.getFSRL());
 							});
 						}
-						return parentProjectFolder.createFile(currentFile.getName(), domainObject,
+						if (fileSaver != null) {
+						return fileSaver.create(parentProjectFolder, currentFile.getName(),
+							domainObject, monitor);
+					}
+					return parentProjectFolder.createFile(currentFile.getName(), domainObject,
 							monitor);
 					}
 					catch (DuplicateFileException e) {
