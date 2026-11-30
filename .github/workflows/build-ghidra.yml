@@ -1,6 +1,9 @@
 name: Build Ghidra
 
-on: [push]
+on: [push, pull_request]
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -27,4 +30,21 @@ jobs:
         run: ./gradlew -I gradle/support/fetchDependencies.gradle -DhideDownloadProgress -DnoEclipse
 
       - name: Build Ghidra
+        if: github.event_name == 'push'
         run: ./gradlew buildGhidra --parallel
+
+      - name: Run import and export regression tests
+        if: github.event_name == 'pull_request'
+        run: >
+          xvfb-run -a ./gradlew :Base:integrationTest -PfailOnTestFailure
+          --tests ghidra.app.util.headless.HeadlessImportFilesTest
+          --tests ghidra.app.util.exporter.BinaryExporterTest
+
+      - name: Upload test reports
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: import-export-test-results
+          path: |
+            Ghidra/Features/Base/build/test-results/integrationTest/
+            Ghidra/Features/Base/build/reports/tests/integrationTest/
