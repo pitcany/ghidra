@@ -56,5 +56,6 @@ elif [[ $MODE == "pyghidra" ]] then
 	source /ghidra/venv/bin/activate
 	/ghidra/venv/bin/python3 "${PYGHIDRA_LAUNCHER}" "/ghidra" ${VMARG_LIST} "$@"
 else
-	echo "Unknown MODE: $MODE. Valid MODE's are gui, headless, ghidra-server, bsim, bsim_ctl, or pyghidra." 
+	echo "Unknown MODE: $MODE. Valid modes are gui, headless, ghidra-server, bsim, bsim-server, or pyghidra." >&2
+	exit 1
 fi

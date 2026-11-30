@@ -157,7 +157,7 @@ def initTestJVM(Task task, String rootDirName) {
 		mkdir testOutputDir
 	}
 	// If false, testing will halt when an error is found.
-	task.ignoreFailures = true
+	task.ignoreFailures = !project.hasProperty('failOnTestFailure')
 	
 	// Whether or failure should occur if tests sources are present, but no tests are discovered
 	// during test execution. New for Gradle 9 (behavior is equivalent to false on Gradle 8).

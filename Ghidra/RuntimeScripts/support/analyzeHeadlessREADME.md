@@ -256,6 +256,11 @@ contained within a version repository, and the [`-commit`][commit] option has no
 the overwrite will fail.  Removing a versioned file is also subject to other permission and in-use 
 restrictions which could also cause an overwrite failure.
 
+The importer saves all outputs from one input before replacing existing project files. If it
+must undo a checkout to replace a versioned file, it retains a local keep file. A save failure
+marks the input as failed. The batch continues with the remaining inputs and returns a nonzero
+exit status if any import failed. See the application log for the input and error.
+
 ### `-mirror`
 Applies to [-import][import] mode only. If present, the absolute filesystem path of each imported
 file is mirrored in the project, rooted at the specified [folder path][projectname].
