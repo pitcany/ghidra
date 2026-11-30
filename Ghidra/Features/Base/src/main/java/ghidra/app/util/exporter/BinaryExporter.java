@@ -19,6 +19,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.List;
+import java.util.UUID;
 
 import ghidra.app.util.DomainObjectService;
 import ghidra.app.util.Option;
@@ -73,7 +74,18 @@ public class BinaryExporter extends ProgramExporter {
 			throw new AccessDeniedException(destination.toString());
 		}
 
-		Path temp = Files.createTempFile(destination.getParent(), ".ghidra-export-", ".tmp");
+		// createTempFile uses owner-only perms; createFile respects umask.
+		Path temp;
+		for (;;) {
+			try {
+				temp = Files.createFile(destination.getParent()
+						.resolve(".ghidra-export-" + UUID.randomUUID() + ".tmp"));
+				break;
+			}
+			catch (FileAlreadyExistsException e) {
+				// UUID collision is vanishingly rare; retry with a new name.
+			}
+		}
 		try {
 			try (OutputStream out = Files.newOutputStream(temp)) {
 				if (!writeRanges(memory, addrSet, out, monitor)) {
