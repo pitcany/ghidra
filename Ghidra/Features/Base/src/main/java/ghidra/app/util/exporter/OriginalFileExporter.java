@@ -19,6 +19,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import ghidra.app.util.*;
 import ghidra.framework.Application;
@@ -306,6 +307,21 @@ public class OriginalFileExporter extends ProgramExporter {
 			}
 			pos++;
 			return Byte.toUnsignedInt(b);
+		}
+
+		@Override
+		public int read(byte[] b, int off, int len) throws IOException {
+			Objects.checkFromIndexSize(off, len, b.length);
+			if (len == 0) {
+				return 0;
+			}
+			if (pos >= size) {
+				return -1;
+			}
+			int count = useModifiedBytes ? fileBytes.getModifiedBytes(pos, b, off, len)
+					: fileBytes.getOriginalBytes(pos, b, off, len);
+			pos += count;
+			return count;
 		}
 
 	}
