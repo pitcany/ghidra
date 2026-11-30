@@ -155,6 +155,7 @@ public class ClearFlowAndRepairCmd extends BackgroundCommand<Program> {
 
 			AddressSet clearDataSet = new AddressSet();
 			HashSet<Address> ptrDestinations = new HashSet<>();
+			SimpleBlockModel blockModel = new FlowRepairBlockModel(program);
 
 			while (!todoStarts.isEmpty()) {
 				monitor.checkCancelled();
@@ -171,7 +172,7 @@ public class ClearFlowAndRepairCmd extends BackgroundCommand<Program> {
 				CodeUnit cu = listing.getCodeUnitAt(addr);
 				if (cu instanceof Instruction) {
 					AddressSetView clearInstrSet =
-						findInstructionFlow(program, addr, clearSet, todoStarts, monitor);
+						findInstructionFlow(blockModel, addr, clearSet, todoStarts, monitor);
 					clearSet.add(clearInstrSet);
 					addDereferencedInstructionStarts(program, todoStarts, clearSet, clearInstrSet,
 						monitor);
@@ -621,6 +622,27 @@ public class ClearFlowAndRepairCmd extends BackgroundCommand<Program> {
 		}
 	}
 
+	static final class FlowRepairBlockModel extends SimpleBlockModel {
+		private long version;
+
+		FlowRepairBlockModel(Program program) {
+			super(program);
+			version = program.getModificationNumber();
+		}
+
+		@Override
+		public CodeBlock getFirstCodeBlockContaining(Address addr, TaskMonitor monitor)
+				throws CancelledException {
+			// Clearing an offcut can change block boundaries during a walk.
+			long currentVersion = program.getModificationNumber();
+			if (version != currentVersion) {
+				foundBlockMap = new AddressObjectMap();
+				version = currentVersion;
+			}
+			return super.getFirstCodeBlockContaining(addr, monitor);
+		}
+	}
+
 	private static class BlockVertex {
 		final CodeBlock block;
 		final Set<BlockVertex> srcVertices = new HashSet<>();
@@ -634,7 +656,7 @@ public class ClearFlowAndRepairCmd extends BackgroundCommand<Program> {
 	/**
 	 * Follow code flow and identify address set to be cleared.
 	 * If offcut code is encountered, it will be cleared immediately.
-	 * @param program
+	 * @param blockModel block model for the current program
 	 * @param firstAddr
 	 * @param clearSet code unit areas already decided to clear
 	 * @param todoStarts
@@ -642,11 +664,12 @@ public class ClearFlowAndRepairCmd extends BackgroundCommand<Program> {
 	 * @return
 	 * @throws CancelledException
 	 */
-	private AddressSetView findInstructionFlow(Program program, Address firstAddr,
+	private AddressSetView findInstructionFlow(SimpleBlockModel blockModel, Address firstAddr,
 			AddressSetView clearSet, Stack<Address> todoStarts, TaskMonitor monitor)
 			throws CancelledException {
 
 		AddressSet blockSet = new AddressSet();
+		Program program = blockModel.getProgram();
 		Listing listing = program.getListing();
 		SymbolTable symbolTable = program.getSymbolTable();
 
@@ -661,7 +684,6 @@ public class ClearFlowAndRepairCmd extends BackgroundCommand<Program> {
 
 		Hashtable<Address, BlockVertex> vertexMap = new Hashtable<>();
 
-		SimpleBlockModel blockModel = new SimpleBlockModel(program);
 		Stack<BlockVertex> todoVertices = new Stack<>();
 
 		Set<Address> destAddrs = new HashSet<>(); // re-usable set for collecting block destination addrs
