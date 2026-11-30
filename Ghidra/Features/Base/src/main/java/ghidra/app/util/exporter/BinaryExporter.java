@@ -16,6 +16,8 @@
 package ghidra.app.util.exporter;
 
 import java.io.*;
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.List;
 
 import ghidra.app.util.DomainObjectService;
@@ -27,6 +29,7 @@ import ghidra.program.model.mem.Memory;
 import ghidra.program.model.mem.MemoryAccessException;
 import ghidra.util.HelpLocation;
 import ghidra.util.task.TaskMonitor;
+import utilities.util.FileUtilities;
 
 /**
  * An {@link Exporter} that can export memory blocks as raw bytes
@@ -60,20 +63,67 @@ public class BinaryExporter extends ProgramExporter {
 			addrSet = addrSet.intersect(initializedAddressSet);
 		}
 
-		try (FileOutputStream fos = new FileOutputStream(file)) {
-			AddressRangeIterator iter = addrSet.getAddressRanges();
-			while (iter.hasNext()) {
-				AddressRange range = iter.next();
-				byte[] mem = new byte[(int) range.getLength()];
-				int numBytes = memory.getBytes(range.getMinAddress(), mem);
-				fos.write(mem, 0, numBytes);
+		Path destination = file.getCanonicalFile().toPath();
+		if (Files.exists(destination) && !Files.isRegularFile(destination)) {
+			try (OutputStream out = Files.newOutputStream(destination)) {
+				return writeRanges(memory, addrSet, out, monitor);
+			}
+		}
+		if (Files.exists(destination) && !Files.isWritable(destination)) {
+			throw new AccessDeniedException(destination.toString());
+		}
+
+		Path temp = Files.createTempFile(destination.getParent(), ".ghidra-export-", ".tmp");
+		try {
+			try (OutputStream out = Files.newOutputStream(temp)) {
+				if (!writeRanges(memory, addrSet, out, monitor)) {
+					return false;
+				}
+			}
+			if (Files.exists(destination) &&
+				Files.getFileAttributeView(destination, PosixFileAttributeView.class) != null) {
+				Files.setPosixFilePermissions(temp, Files.getPosixFilePermissions(destination));
+			}
+			try {
+				Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE,
+					StandardCopyOption.REPLACE_EXISTING);
+			}
+			catch (AtomicMoveNotSupportedException e) {
+				Files.move(temp, destination, StandardCopyOption.REPLACE_EXISTING);
+			}
+			return true;
+		}
+		finally {
+			Files.deleteIfExists(temp);
+		}
+	}
+
+	private boolean writeRanges(Memory memory, AddressSetView addresses, OutputStream out,
+			TaskMonitor monitor) throws IOException, ExporterException {
+		byte[] buffer = new byte[FileUtilities.IO_BUFFER_SIZE];
+		try {
+			for (AddressRange range : addresses.getAddressRanges()) {
+				Address start = range.getMinAddress();
+				long length = range.getLength();
+				for (long offset = 0; offset < length;) {
+					if (monitor != null && monitor.isCancelled()) {
+						return false;
+					}
+					int size = (int) Math.min(buffer.length, length - offset);
+					Address address = start.add(offset);
+					int count = memory.getBytes(address, buffer, 0, size);
+					if (count <= 0) {
+						throw new ExporterException("No bytes read at " + address);
+					}
+					out.write(buffer, 0, count);
+					offset += count;
+				}
 			}
 		}
 		catch (MemoryAccessException e) {
 			throw new ExporterException(e);
 		}
-
-		return true;
+		return monitor == null || !monitor.isCancelled();
 	}
 
 	@Override
